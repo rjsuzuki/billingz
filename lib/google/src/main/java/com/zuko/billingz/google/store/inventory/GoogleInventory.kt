@@ -50,11 +50,23 @@ class GoogleInventory(
     private val dispatcher: Dispatcherz = BillingzDispatcher()
 ) : Inventoryz {
     override var isNewVersion = false
-    override var allProducts: Map<String, Productz.Type> = ArrayMap()
 
     override var consumables: ArrayMap<String, Productz> = ArrayMap()
     override var nonConsumables: ArrayMap<String, Productz> = ArrayMap()
     override var subscriptions: ArrayMap<String, Productz> = ArrayMap()
+
+    /**
+     * All product types the app declared with [queryInventory], kept for the whole store session.
+     * Each call adds to them instead of replacing them.
+     */
+    private val allProducts = DeclaredProductTypes()
+
+    /**
+     * Called when product types become known: the app declared them with [queryInventory], or
+     * Google Play returned product details. [com.zuko.billingz.google.store.sales.GoogleSales]
+     * uses it to finish orders that were waiting for their product type.
+     */
+    internal var onProductTypesChanged: (() -> Unit)? = null
 
     private val isReadyLiveData = MutableLiveData<Boolean>()
     private val isReadyStateFlow = MutableStateFlow(false)
@@ -158,6 +170,8 @@ class GoogleInventory(
         }
 
         val query = GoogleProductQuery(sku, type)
+        // A type the app passes here is a declaration, like the types passed to queryInventory.
+        declareTypes(mapOf(sku to type))
 
         if (skuType == Productz.Type.UNKNOWN.name) {
             queryProductInternal(sku, Productz.Type.SUBSCRIPTION, BillingClient.ProductType.SUBS, query)
@@ -203,6 +217,7 @@ class GoogleInventory(
                     Productz.Type.NON_CONSUMABLE -> nonConsumables.putIfAbsent(sku, product)
                     Productz.Type.SUBSCRIPTION -> subscriptions.putIfAbsent(sku, product)
                 }
+                onProductTypesChanged?.invoke()
                 mainScope.launch(dispatcher.main()) {
                     query.queriedProductLiveData.postValue(product)
                     query.queriedProductStateFlow.emit(product)
@@ -231,7 +246,7 @@ class GoogleInventory(
                 "\n products: ${products.size}," +
                 "\n )"
         )
-        allProducts = products // todo: consider deprecating this as it's purpose is slightly redundant
+        declareTypes(products)
 
         if (products.isNotEmpty()) {
             mainScope.launch {
@@ -337,8 +352,45 @@ class GoogleInventory(
 
                 isReadyLiveData.postValue(true)
                 isReadyStateFlow.emit(true)
+                onProductTypesChanged?.invoke()
             }
         }
+    }
+
+    /**
+     * The type of [productId] used to finish its purchase, or null if it isn't known yet.
+     * See [resolveProductType].
+     */
+    internal fun productTypeOf(productId: String): Productz.Type? {
+        return resolveProductType(
+            declaredType = allProducts.typeOf(productId),
+            cachedType = getProduct(productId)?.type
+        )
+    }
+
+    /**
+     * Asks Google Play whether [productId] is a subscription, without declaring a type. If it is,
+     * the product is cached as a subscription and [onProductTypesChanged] is called.
+     */
+    internal fun lookUpSubscription(productId: String) {
+        queryProductInternal(
+            sku = productId,
+            type = Productz.Type.SUBSCRIPTION,
+            skuType = BillingClient.ProductType.SUBS,
+            query = GoogleProductQuery(productId, Productz.Type.SUBSCRIPTION)
+        )
+    }
+
+    /** Adds the app's declared [products] to [allProducts] and notifies [onProductTypesChanged]. */
+    private fun declareTypes(products: Map<String, Productz.Type>) {
+        allProducts.declare(products).forEach { productId ->
+            Logger.e(
+                TAG,
+                "Product $productId was declared with two different types. " +
+                    "Its purchases are not completed unless Google Play has it as a subscription."
+            )
+        }
+        onProductTypesChanged?.invoke()
     }
 
     @Synchronized
