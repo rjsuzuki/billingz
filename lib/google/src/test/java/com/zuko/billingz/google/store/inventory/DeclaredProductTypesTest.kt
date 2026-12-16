@@ -70,4 +70,36 @@ class DeclaredProductTypesTest {
     fun `product never declared has no type`() {
         assertNull(DeclaredProductTypes().typeOf("weekly"))
     }
+
+    @Test
+    fun `declared type wins over the cached type`() {
+        assertEquals(
+            Productz.Type.NON_CONSUMABLE,
+            resolveProductType(declaredType = Productz.Type.NON_CONSUMABLE, cachedType = Productz.Type.CONSUMABLE)
+        )
+    }
+
+    @Test
+    fun `without a declaration, a cached subscription is trusted`() {
+        assertEquals(Productz.Type.SUBSCRIPTION, resolveProductType(declaredType = null, cachedType = Productz.Type.SUBSCRIPTION))
+    }
+
+    @Test
+    fun `without a declaration, a guessed in-app type is not trusted`() {
+        assertNull(resolveProductType(declaredType = null, cachedType = Productz.Type.CONSUMABLE))
+        assertNull(resolveProductType(declaredType = null, cachedType = Productz.Type.NON_CONSUMABLE))
+    }
+
+    @Test
+    fun `conflicting declaration does not fall back to a guessed in-app type`() {
+        val declared = DeclaredProductTypes()
+        declared.declare(mapOf("lifetime" to Productz.Type.NON_CONSUMABLE))
+        declared.declare(mapOf("lifetime" to Productz.Type.CONSUMABLE))
+        assertNull(resolveProductType(declared.typeOf("lifetime"), cachedType = Productz.Type.CONSUMABLE))
+    }
+
+    @Test
+    fun `UNKNOWN declaration and no cache gives no type`() {
+        assertNull(resolveProductType(declaredType = Productz.Type.UNKNOWN, cachedType = null))
+    }
 }

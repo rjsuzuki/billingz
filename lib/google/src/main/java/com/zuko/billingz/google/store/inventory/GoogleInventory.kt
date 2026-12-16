@@ -170,6 +170,8 @@ class GoogleInventory(
         }
 
         val query = GoogleProductQuery(sku, type)
+        // A type the app passes here is a declaration, like the types passed to queryInventory.
+        declareTypes(mapOf(sku to type))
 
         if (skuType == Productz.Type.UNKNOWN.name) {
             queryProductInternal(sku, Productz.Type.SUBSCRIPTION, BillingClient.ProductType.SUBS, query)
@@ -244,10 +246,7 @@ class GoogleInventory(
                 "\n products: ${products.size}," +
                 "\n )"
         )
-        allProducts.declare(products).forEach { productId ->
-            Logger.w(TAG, "Product $productId was declared with two different types. Using the Google Play product type.")
-        }
-        onProductTypesChanged?.invoke()
+        declareTypes(products)
 
         if (products.isNotEmpty()) {
             mainScope.launch {
@@ -359,13 +358,39 @@ class GoogleInventory(
     }
 
     /**
-     * The type of [productId] used to finish its purchase: the type the app declared with
-     * [queryInventory], or else the type of the product cached from Google Play.
-     * Null if neither is known yet.
+     * The type of [productId] used to finish its purchase, or null if it isn't known yet.
+     * See [resolveProductType].
      */
     internal fun productTypeOf(productId: String): Productz.Type? {
-        val type = allProducts.typeOf(productId) ?: getProduct(productId)?.type
-        return type?.takeIf { knownType -> knownType != Productz.Type.UNKNOWN }
+        return resolveProductType(
+            declaredType = allProducts.typeOf(productId),
+            cachedType = getProduct(productId)?.type
+        )
+    }
+
+    /**
+     * Asks Google Play whether [productId] is a subscription, without declaring a type. If it is,
+     * the product is cached as a subscription and [onProductTypesChanged] is called.
+     */
+    internal fun lookUpSubscription(productId: String) {
+        queryProductInternal(
+            sku = productId,
+            type = Productz.Type.SUBSCRIPTION,
+            skuType = BillingClient.ProductType.SUBS,
+            query = GoogleProductQuery(productId, Productz.Type.SUBSCRIPTION)
+        )
+    }
+
+    /** Adds the app's declared [products] to [allProducts] and notifies [onProductTypesChanged]. */
+    private fun declareTypes(products: Map<String, Productz.Type>) {
+        allProducts.declare(products).forEach { productId ->
+            Logger.e(
+                TAG,
+                "Product $productId was declared with two different types. " +
+                    "Its purchases are not completed unless Google Play has it as a subscription."
+            )
+        }
+        onProductTypesChanged?.invoke()
     }
 
     @Synchronized

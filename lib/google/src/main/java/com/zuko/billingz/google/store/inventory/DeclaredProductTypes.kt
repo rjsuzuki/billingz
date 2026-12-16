@@ -59,3 +59,23 @@ internal class DeclaredProductTypes {
         return types[productId]
     }
 }
+
+/**
+ * The product type to finish a purchase with, or null if it isn't known.
+ *
+ * - The app's declared type comes first: only the app knows if an in-app product is consumable.
+ * - Without one (never declared, or declared twice differently), only a cached subscription is
+ *   trusted. Google Play returns subscription details only for a subscription. A cached in-app
+ *   type is not trusted: billingz guesses it from the query (`queryProduct(sku, UNKNOWN)` caches
+ *   the product as both consumable and non-consumable), and a wrong guess could consume a
+ *   non-consumable.
+ *
+ * @param declaredType the type the app declared, or null.
+ * @param cachedType the type of the product cached from Google Play, or null.
+ */
+internal fun resolveProductType(declaredType: Productz.Type?, cachedType: Productz.Type?): Productz.Type? {
+    if (declaredType != null && declaredType != Productz.Type.UNKNOWN) {
+        return declaredType
+    }
+    return cachedType?.takeIf { type -> type == Productz.Type.SUBSCRIPTION }
+}

@@ -243,7 +243,9 @@ class GoogleSales(
             // Only the app knows if an in-app product is consumable, so those wait for its list.
             productIds
                 .filter { productId -> inventory.productTypeOf(productId) == null }
-                .forEach { productId -> inventory.queryProduct(productId, Productz.Type.SUBSCRIPTION) }
+                .forEach { productId -> inventory.lookUpSubscription(productId) }
+            // Types may have arrived between the check above and adding the order to the list.
+            completeWaitingOrders()
             return
         }
         purchaseToken?.let { token -> ordersWaitingForType.remove(token) }
