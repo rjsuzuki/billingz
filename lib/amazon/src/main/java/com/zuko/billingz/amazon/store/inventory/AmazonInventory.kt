@@ -43,7 +43,9 @@ class AmazonInventory(
 ) : AmazonInventoryz {
 
     override var isNewVersion = false
-    override var allProducts: Map<String, Productz.Type> = ArrayMap()
+
+    /** The products and types the app passed to the last [queryInventory] call. */
+    private var allProducts: Map<String, Productz.Type> = ArrayMap()
 
     override var consumables: ArrayMap<String, Productz> = ArrayMap()
     override var nonConsumables: ArrayMap<String, Productz> = ArrayMap()

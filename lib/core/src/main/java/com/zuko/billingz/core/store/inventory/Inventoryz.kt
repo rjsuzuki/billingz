@@ -36,12 +36,6 @@ interface Inventoryz : CleanUpz {
     var isNewVersion: Boolean
 
     /**
-     * Current cache of all products that is provided by your app/server. This list may include
-     * both verified and unverified skus.
-     */
-    var allProducts: Map<String, Productz.Type>
-
-    /**
      * Current cache of available consumables.
      */
     var consumables: ArrayMap<String, Productz>
