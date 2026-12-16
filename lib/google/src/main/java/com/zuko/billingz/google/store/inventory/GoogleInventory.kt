@@ -50,11 +50,23 @@ class GoogleInventory(
     private val dispatcher: Dispatcherz = BillingzDispatcher()
 ) : Inventoryz {
     override var isNewVersion = false
-    override var allProducts: Map<String, Productz.Type> = ArrayMap()
 
     override var consumables: ArrayMap<String, Productz> = ArrayMap()
     override var nonConsumables: ArrayMap<String, Productz> = ArrayMap()
     override var subscriptions: ArrayMap<String, Productz> = ArrayMap()
+
+    /**
+     * All product types the app declared with [queryInventory], kept for the whole store session.
+     * Each call adds to them instead of replacing them.
+     */
+    private val allProducts = DeclaredProductTypes()
+
+    /**
+     * Called when product types become known: the app declared them with [queryInventory], or
+     * Google Play returned product details. [com.zuko.billingz.google.store.sales.GoogleSales]
+     * uses it to finish orders that were waiting for their product type.
+     */
+    internal var onProductTypesChanged: (() -> Unit)? = null
 
     private val isReadyLiveData = MutableLiveData<Boolean>()
     private val isReadyStateFlow = MutableStateFlow(false)
@@ -203,6 +215,7 @@ class GoogleInventory(
                     Productz.Type.NON_CONSUMABLE -> nonConsumables.putIfAbsent(sku, product)
                     Productz.Type.SUBSCRIPTION -> subscriptions.putIfAbsent(sku, product)
                 }
+                onProductTypesChanged?.invoke()
                 mainScope.launch(dispatcher.main()) {
                     query.queriedProductLiveData.postValue(product)
                     query.queriedProductStateFlow.emit(product)
@@ -231,7 +244,10 @@ class GoogleInventory(
                 "\n products: ${products.size}," +
                 "\n )"
         )
-        allProducts = products // todo: consider deprecating this as it's purpose is slightly redundant
+        allProducts.declare(products).forEach { productId ->
+            Logger.w(TAG, "Product $productId was declared with two different types. Using the Google Play product type.")
+        }
+        onProductTypesChanged?.invoke()
 
         if (products.isNotEmpty()) {
             mainScope.launch {
@@ -337,8 +353,19 @@ class GoogleInventory(
 
                 isReadyLiveData.postValue(true)
                 isReadyStateFlow.emit(true)
+                onProductTypesChanged?.invoke()
             }
         }
+    }
+
+    /**
+     * The type of [productId] used to finish its purchase: the type the app declared with
+     * [queryInventory], or else the type of the product cached from Google Play.
+     * Null if neither is known yet.
+     */
+    internal fun productTypeOf(productId: String): Productz.Type? {
+        val type = allProducts.typeOf(productId) ?: getProduct(productId)?.type
+        return type?.takeIf { knownType -> knownType != Productz.Type.UNKNOWN }
     }
 
     @Synchronized

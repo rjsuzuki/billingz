@@ -60,6 +60,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.util.Date
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Representation of the sales department of a store.
@@ -78,6 +79,17 @@ class GoogleSales(
 
     private var obfuscatedAccountId: String? = null
     private var obfuscatedProfileId: String? = null
+
+    /**
+     * Validated orders that can't be finished yet because a product type isn't known, by purchase
+     * token. They are not acknowledged: acknowledging a consumable instead of consuming it would
+     * stop the user from buying it again. [completeWaitingOrders] retries them when types arrive.
+     */
+    private val ordersWaitingForType = ConcurrentHashMap<String, GoogleOrder>()
+
+    init {
+        inventory.onProductTypesChanged = { completeWaitingOrders() }
+    }
 
     override val currentOrder: MutableLiveData<Orderz> = MutableLiveData<Orderz>()
     override val currentReceipt: MutableLiveData<GoogleReceipt> = MutableLiveData<GoogleReceipt>() // todo - unused - consider deprecating
@@ -208,36 +220,50 @@ class GoogleSales(
     override fun completeOrder(order: Orderz) {
         Logger.v(TAG, "completeOrder: ${order.orderId}")
 
-        if (order is GoogleOrder) {
-            if (!order.skus.isNullOrEmpty()) {
-                // get product
-                for (sku in order.skus!!) {
-                    inventory.getProduct(sku)?.let { product ->
-                        when (product.type) {
-                            Productz.Type.SUBSCRIPTION -> {
-                                completeSubscription(
-                                    client.getBillingClient(),
-                                    order.purchase
-                                )
-                            }
-                            Productz.Type.NON_CONSUMABLE -> {
-                                completeNonConsumable(
-                                    client.getBillingClient(),
-                                    order.purchase
-                                )
-                            }
-                            Productz.Type.CONSUMABLE -> {
-                                completeConsumable(
-                                    client.getBillingClient(),
-                                    order.purchase
-                                )
-                            }
-                            else -> {
-                                Logger.e(TAG, "error completing order")
-                            }
-                        }
-                    }
-                }
+        if (order !is GoogleOrder) {
+            return
+        }
+        val productIds = order.purchase?.products ?: order.skus
+        if (productIds.isNullOrEmpty()) {
+            Logger.e(TAG, "Cannot complete order ${order.orderId}: it has no product id.")
+            return
+        }
+        val completion = orderCompletionFor(productIds) { productId -> inventory.productTypeOf(productId) }
+        val purchaseToken = order.purchase?.purchaseToken
+        if (completion == null) {
+            // Don't guess: wait until the app or Google Play gives the product type.
+            Logger.e(
+                TAG,
+                "Cannot complete order ${order.orderId} yet: the type of $productIds is not known. " +
+                    "Waiting for the inventory. Google Play refunds it if not acknowledged within 3 days."
+            )
+            purchaseToken?.let { token -> ordersWaitingForType[token] = order }
+            // Google Play knows if a product is a subscription, even when the app's product list
+            // isn't loaded. If it is, the query caches it and completeWaitingOrders acknowledges it.
+            // Only the app knows if an in-app product is consumable, so those wait for its list.
+            productIds
+                .filter { productId -> inventory.productTypeOf(productId) == null }
+                .forEach { productId -> inventory.queryProduct(productId, Productz.Type.SUBSCRIPTION) }
+            return
+        }
+        purchaseToken?.let { token -> ordersWaitingForType.remove(token) }
+        Logger.d(TAG, "completeOrder: ${order.orderId} => $completion")
+        when (completion) {
+            OrderCompletion.CONSUME -> completeConsumable(client.getBillingClient(), order.purchase)
+            OrderCompletion.ACKNOWLEDGE_SUBSCRIPTION -> completeSubscription(client.getBillingClient(), order.purchase)
+            OrderCompletion.ACKNOWLEDGE_NON_CONSUMABLE -> completeNonConsumable(client.getBillingClient(), order.purchase)
+        }
+    }
+
+    /** Finishes the orders in [ordersWaitingForType] whose product types are now known. */
+    private fun completeWaitingOrders() {
+        ordersWaitingForType.entries.toList().forEach { (purchaseToken, order) ->
+            val productIds = order.purchase?.products ?: order.skus ?: emptyList()
+            val isTypeKnown = orderCompletionFor(productIds) { productId -> inventory.productTypeOf(productId) } != null
+            // remove() succeeds for one caller only, so the order is completed once.
+            if (isTypeKnown && ordersWaitingForType.remove(purchaseToken, order)) {
+                Logger.i(TAG, "Product type now known. Completing order ${order.orderId}.")
+                completeOrder(order)
             }
         }
     }
